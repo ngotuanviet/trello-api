@@ -1,0 +1,8 @@
+node_modules
+build
+coverage
+.git
+.github
+.env
+*.log
+src/**/*.test.js
