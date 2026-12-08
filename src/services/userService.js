@@ -9,6 +9,9 @@ import { ResendProvider } from '~/providers/ResendProvider'
 import { JwtProvider } from '~/providers/JwtProvider'
 import { env } from '~/config/environment'
 import { CloudinaryProvider } from '~/providers/CloudinaryProvider'
+import { OAuth2Client } from 'google-auth-library'
+
+const googleClient = new OAuth2Client()
 const createNew = async (reqBody, res, next) => {
 
   try {
@@ -43,9 +46,7 @@ const createNew = async (reqBody, res, next) => {
     await ResendProvider.sendEmail(getNewUser.email, customSubject, htmlContent)
     return pickUser(getNewUser)
   } catch (error) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, 'Lỗi tạo column'
-    )
-
+    throw error
   }
 }
 const verifyAccount = async (reqBody) => {
@@ -68,7 +69,9 @@ const verifyAccount = async (reqBody) => {
     // Thực hiện thông tin update user
     const updatedUser = await userModel.update(exitUser._id, updateData)
     return pickUser(updatedUser)
-  } catch (error) { throw new ApiError(StatusCodes.BAD_REQUEST, 'Error verify Account') }
+  } catch (error) {
+    throw error
+  }
 
 }
 const login = async (reqBody) => {
@@ -77,6 +80,9 @@ const login = async (reqBody) => {
     const exitUser = await userModel.findOneByEmail(reqBody.email)
     if (!exitUser) {
       throw new ApiError(StatusCodes.NOT_FOUND, 'Account not found!')
+    }
+    if (!exitUser.password) {
+      throw new ApiError(StatusCodes.NOT_ACCEPTABLE, 'This account uses Google Sign-In. Please continue with Google.')
     }
 
     if (!bcrypt.compareSync(reqBody.password, exitUser.password)) {
@@ -149,6 +155,9 @@ const update = async (id, reqBody, userAvatar) => {
     let updateUser = {}
     // Trường hợp change Password
     if (reqBody.current_password && reqBody.new_password) {
+      if (!exitsUser.password) {
+        throw new ApiError(StatusCodes.NOT_ACCEPTABLE, 'Google accounts cannot change local password.')
+      }
       // Kiếm tra xem current_password có đúng hay ko
       if (!bcrypt.compareSync(reqBody.current_password, exitsUser.password)) {
         throw new ApiError(StatusCodes.NOT_ACCEPTABLE, 'Your Current Password is incorrect!')
@@ -181,4 +190,77 @@ const update = async (id, reqBody, userAvatar) => {
 
 
 }
-export const userService = { createNew, verifyAccount, login, refreshToken, update }
+const googleLogin = async (credential) => {
+  try {
+    if (!env.GOOGLE_CLIENT_ID) {
+      throw new ApiError(StatusCodes.SERVICE_UNAVAILABLE, 'Google Sign-In is not configured on the server.')
+    }
+
+    const ticket = await googleClient.verifyIdToken({
+      idToken: credential,
+      audience: env.GOOGLE_CLIENT_ID
+    }).catch(() => {
+      throw new ApiError(StatusCodes.UNAUTHORIZED, 'Invalid Google credential!')
+    })
+
+    const payload = ticket.getPayload()
+    const { email, name, picture, sub, email_verified } = payload || {}
+
+    if (!email || !email_verified) {
+      throw new ApiError(StatusCodes.UNAUTHORIZED, 'Google email is not verified!')
+    }
+
+    let user = await userModel.findOneByEmail(email)
+    if (!user) {
+      const nameFromEmail = email.split('@')[0]
+      const newUser = {
+        email,
+        password: null,
+        username: nameFromEmail,
+        displayName: name || nameFromEmail,
+        avatar: picture || null,
+        authProvider: userModel.AUTH_PROVIDERS.GOOGLE,
+        googleId: sub,
+        isActive: true,
+        verifyToken: null
+      }
+      const createdUser = await userModel.createNew(newUser)
+      user = await userModel.findOneById(createdUser.insertedId)
+    } else {
+      const updateData = {
+        googleId: sub,
+        isActive: true,
+        verifyToken: null,
+        updateAt: Date.now()
+      }
+      if (!user.avatar && picture) {
+        updateData.avatar = picture
+      }
+      user = await userModel.update(user._id, updateData)
+    }
+
+    const userInfo = {
+      _id: user._id,
+      email: user.email
+    }
+    const accessToken = await JwtProvider.generateToken(
+      userInfo,
+      env.ACCESS_SECRET_SIGNATURE,
+      env.ACCESS_TOKEN_LIFE
+    )
+    const refreshToken = await JwtProvider.generateToken(
+      userInfo,
+      env.REFRESH_SECRET_SIGNATURE,
+      env.REFRESH_TOKEN_LIFE
+    )
+
+    return {
+      accessToken,
+      refreshToken,
+      ...pickUser(user)
+    }
+  } catch (error) {
+    throw error
+  }
+}
+export const userService = { createNew, verifyAccount, login, googleLogin, refreshToken, update }

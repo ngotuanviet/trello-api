@@ -48,9 +48,29 @@ const login = async (req, res, next) => {
 const logout = async (req, res, next) => {
   try {
     // xoá cookie
-    res.clearCookie('accessToken')
-    res.clearCookie('refreshToken')
+    res.clearCookie('accessToken', { httpOnly: true, secure: true, sameSite: 'none' })
+    res.clearCookie('refreshToken', { httpOnly: true, secure: true, sameSite: 'none' })
     res.status(StatusCodes.OK).json({ loggedOut: true })
+  } catch (error) {
+    next(error)
+  }
+}
+const googleLogin = async (req, res, next) => {
+  try {
+    const result = await userService.googleLogin(req.body.credential)
+    res.cookie('accessToken', result.accessToken, {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'none',
+      maxAge: ms('14 days')
+    })
+    res.cookie('refreshToken', result.refreshToken, {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'none',
+      maxAge: ms('14 days')
+    })
+    res.status(StatusCodes.OK).json(result)
   } catch (error) {
     next(error)
   }
@@ -79,4 +99,4 @@ const update = async (req, res, next) => {
     next(error)
   }
 }
-export const userController = { createNew, verifyAccount, login, logout, refreshToken, update }
+export const userController = { createNew, verifyAccount, login, googleLogin, logout, refreshToken, update }
